@@ -1,0 +1,5 @@
+not built from a git repo
+NVSHMEM_MAJOR := 3
+NVSHMEM_MINOR := 2
+NVSHMEM_PATCH := 5
+NVSHMEM_PACKAGE := 1
