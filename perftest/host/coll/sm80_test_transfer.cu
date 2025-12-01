@@ -37,13 +37,16 @@ __global__ void receive_data(
     const float* send_buf, 
     int my_pe, int n_pes, int transfer_size, int target_pe
 ) {
-    const int offset = blockIdx.x * transfer_size;
+    const int num_warp = blockDim.x >> 5;
+    const int warp_id = threadIdx.x >> 5;
+    const int size_per_warp = transfer_size / num_warp;
+    const int offset = blockIdx.x * transfer_size + size_per_warp * warp_id;
+    
     // with nbi, we will be able to use non-blocking version
     // according to the doc, _block API leverages multi-threading
-    nvshmemx_float_get_warp(
-                    recv_buf + offset, 
-                    const_cast<float*>(send_buf + offset),
-                    transfer_size, 
+    nvshmemx_getmem_warp(recv_buf + offset, 
+                    send_buf + offset,
+                    size_per_warp * sizeof(float), 
                     target_pe);
 }
 
@@ -84,7 +87,7 @@ int main(int argc, char *argv[]) {
     CUDA_CHECK(cudaEventCreate(&start2));
     CUDA_CHECK(cudaEventCreate(&end2));
     
-    printf("PE %d: Starting communication test\n", my_pe);
+    printf("PE %d / %d: Starting communication test\n", my_pe, n_pes);
     
     size_t data_size = ROWS_PER_GPU * COLS * sizeof(float);
     
@@ -110,13 +113,14 @@ int main(int argc, char *argv[]) {
                  (COLS + blockDim.y - 1) / blockDim.y);
 
     constexpr bool benchmark = true;
-    constexpr bool fetch_single_block = true;
+    constexpr bool fetch_single_block = false;
 
     if (benchmark) {
-        constexpr int num_trial = 200;
+        constexpr int num_trial = 2000;
+        constexpr int warm_up = 20;
         float sum_of_time1 = 0;
         float sum_of_time2 = 0;
-        for (int trial_cnt = 0; trial_cnt < num_trial; trial_cnt ++) {
+        for (int trial_cnt = 0; trial_cnt < num_trial + warm_up; trial_cnt ++) {
             CUDA_CHECK(cudaEventRecord(start1, stream1));
             CUDA_CHECK(cudaMemcpyAsync(send_buf, local_data, data_size, 
                             cudaMemcpyDeviceToDevice, stream1));
@@ -125,30 +129,38 @@ int main(int argc, char *argv[]) {
             
             nvshmem_barrier_all();
 
-            constexpr int num_recv_blocks = 1;        // patial waves
-            int num_elem_per_block = ROWS_PER_GPU * COLS / num_recv_blocks;       // 4096 elements to transfer per block
+            constexpr int num_head = 16;
+            constexpr int num_recv_blocks = 16;        // patial waves
+            int num_elem_per_block = ROWS_PER_GPU * COLS * num_head / num_recv_blocks;       // 4096 elements to transfer per block
             if (fetch_single_block) {
                 num_elem_per_block = 128 * 128 / num_recv_blocks;                 // 128 * 128 fp32 can represent most of the FA usage (D = 128, block size = 128, KV)
             }
-            constexpr int num_threads = 32;
-            CUDA_CHECK(cudaEventRecord(start2, stream2));
+            constexpr int num_threads = 512;
             for (int target_pe = 0; target_pe < 4; target_pe++) {
                 if (target_pe == my_pe) continue;
-                receive_data<<<n_pes, num_threads, 0, stream2>>>(recv_buf, send_buf, my_pe, n_pes, num_elem_per_block, target_pe);
+                CUDA_CHECK(cudaEventRecord(start2, stream2));
+                receive_data<<<num_recv_blocks, num_threads, 0, stream2>>>(recv_buf, send_buf, my_pe, n_pes, num_elem_per_block, target_pe);
+                if (trial_cnt < warm_up) continue;
+                CUDA_CHECK(cudaEventRecord(end2, stream2));
+                CUDA_CHECK(cudaStreamSynchronize(stream2));
+                float time2;
+                CUDA_CHECK(cudaEventElapsedTime(&time2, start2, end2));
+                sum_of_time2 += time2;
             }
-            CUDA_CHECK(cudaEventRecord(end2, stream2));
-            
-            CUDA_CHECK(cudaStreamSynchronize(stream2));
             
             nvshmem_barrier_all();
             
-            float time1, time2;
+            if (trial_cnt < warm_up) {
+                if (my_pe == 0) {
+                    printf("Warm up: %02d / %02d\n", trial_cnt, warm_up);
+                }
+                continue;
+            }
+            float time1;
             CUDA_CHECK(cudaEventElapsedTime(&time1, start1, end1));
-            CUDA_CHECK(cudaEventElapsedTime(&time2, start2, end2));
             sum_of_time1 += time1;
-            sum_of_time2 += time2;
             if (my_pe == 0) {
-                printf("Trial: %03d / %03d\n", trial_cnt, num_trial);
+                printf("Trial: %03d / %03d\n", trial_cnt - warm_up, num_trial);
             }
         }
         printf("PE %d / %d finished benchmarking.\n", my_pe, n_pes);
