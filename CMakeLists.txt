@@ -113,7 +113,6 @@ if(NVSHMEM_USE_GDRCOPY)
   )
 endif()
 
-message(STATUS "HQY Test whether things are here 1: ${NVSHMEM_SHMEM_SUPPORT}")
 if(NVSHMEM_SHMEM_SUPPORT)
   find_library(
     SHMEM_LIB
@@ -123,12 +122,10 @@ if(NVSHMEM_SHMEM_SUPPORT)
   find_path(SHMEM_INCLUDE NAME shmem.h HINTS ${SHMEM_HOME}
             PATH_SUFFIXES include
   )
-  message(STATUS "HQY Test whether things are here 2")
   add_library(shmem IMPORTED INTERFACE)
   target_link_libraries(shmem INTERFACE ${SHMEM_LIB})
   target_include_directories(shmem INTERFACE ${SHMEM_INCLUDE})
   if(NVSHMEM_MPI_SUPPORT)
-    message(STATUS "HQY Test whether things are here 3")
     separate_arguments(SHMEM_C_LINK_FLAGS NATIVE_COMMAND "${MPI_C_LINK_FLAGS}")
     target_link_options(shmem INTERFACE ${SHMEM_C_LINK_FLAGS})
     target_compile_definitions(shmem INTERFACE ${MPI_C_COMPILE_DEFINITIONS})
